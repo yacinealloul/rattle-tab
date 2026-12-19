@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rattle-tab: verify it yourself</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='3' y='3' width='10' height='10' rx='1.5' fill='%234fd18b'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<style>
+  main { max-width: 86ch; padding: 0 28px 6dvh; }
+  main p { color: var(--soft); margin: 0 0 14px; }
+  .run { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 18px; margin: 22px 0 14px; }
+  .run label { color: var(--soft); font-size: 14px; }
+  #count { min-height: 39px; margin-bottom: 8px; font-size: 26px; font-weight: 680; letter-spacing: -0.015em; font-variant-numeric: tabular-nums; }
+  #count[data-state="same"] { color: var(--accepted); }
+  #count[data-state="differs"] { color: var(--rejected); }
+  .track { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  #bar { height: 100%; width: 0; background: var(--ink); transition: width 200ms linear; }
+  #detail { color: var(--soft); margin-top: 10px; min-height: 1.5em; font-variant-numeric: tabular-nums; }
+  #module { margin-top: 18px; font-size: 13px; overflow-wrap: anywhere; }
+  #differences, #probed { font: 12.5px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 18px; }
+  h2 { margin: 6dvh 0 10px; font-size: 17px; font-weight: 650; }
+  code { font: 0.92em var(--mono); }
+  @media (max-width: 820px) { header { flex-direction: column; gap: 8px; padding: 18px 16px 12px; } main { padding: 0 16px 40px; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <a class="mark" href="./">rattle<span>-tab</span></a>
+    <h1>Verify it yourself</h1>
+    <p>Does AnTT in a browser give the same answers as native AnTT? This page checks that on your machine, against Anthropic's own test files.</p>
+  </div>
+  <nav>
+    <a href="./">Back to the checker</a>
+    <a href="https://github.com/yacinealloul/rattle-tab">Source</a>
+  </nav>
+</header>
+<main>
+  <p>AnTT ships with fixtures whose verdict is pinned: files that must be accepted and files that must be rejected, each for a stated reason. This page runs the core-language ones through the WebAssembly build in your browser, then the modules of AnTT's library and of its real numbers, each in a fresh worker. The surface-language fixtures, which exercise the elaborator, are optional because they are a larger download.</p>
+  <p>For each file it compares the exit status, the standard output and the standard error, byte for byte, with what a native build of the same sources wrote. The native answers were recorded on an arm64 Mac by <a href="https://github.com/yacinealloul/rattle-tab/blob/main/scripts/verify.sh">scripts/verify.sh</a>, which you can run to make your own.</p>
+  <div class="run">
+    <button id="start" class="primary" disabled>Run the comparison</button>
+    <label><input type="checkbox" id="surface"> Also the 2,074 surface-language fixtures (7 MB more to download, and about twice as long)</label>
+  </div>
+  <div id="count"></div>
+  <div class="track"><div id="bar"></div></div>
+  <div id="detail">Loading the checker…</div>
+  <div id="differences"></div>
+  <div class="run"><button id="digest" class="quiet">Show the module's SHA-256</button></div>
+  <p id="module"></p>
+
+  <h2>What a stack overflow does</h2>
+  <p>The checker catches panics to report its limits, so a stack overflow must never be taken for one: it has to end the run. This test runs a small Rust module, built with the checker's flags, that panics, then recurses inside <code>catch_unwind</code> until the browser's call stack runs out, then until the module's own stack does. Each overflow has to end the run in its own way, without running the code after it or the destructor of a value it cuts through. Its source is <a href="https://github.com/yacinealloul/rattle-tab/blob/main/tests/stack-probe/src/main.rs">tests/stack-probe</a>.</p>
+  <div class="run"><button id="probe" class="quiet" disabled>Run the stack test</button></div>
+  <div id="probed"></div>
+</main>
+<script type="module">
+  import { loadChecker, moduleDigest } from "./checker.js";
+
+  const $ = (id) => document.getElementById(id);
+  const number = (n) => n.toLocaleString("en");
+  const query = new URLSearchParams(location.search);
+  const lanes = Number(query.get("parallel")) || Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+
+  const loaded = async (url, part) => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`${part} (${url}) did not load: HTTP ${response.status}`);
+    return response.json();
+  };
+
+  let checker, reference;
+
+  // Which module this address serves, for whoever builds their own and wants to know whether it is the same.
+  $("digest").addEventListener("click", async () => {
+    $("module").textContent = "Reading the module…";
+    $("module").textContent = await moduleDigest().then(
+      ({ sha256, bytes }) => `The module served here is ${(bytes / 1e6).toFixed(1)} MB unpacked, and its SHA-256 is ${sha256}. To compare it with a build of your own: shasum -a 256 build/target/wasm32-wasip1/release/antt.wasm`,
+      (thrown) => thrown.message,
+    );
+  });
+
+  // The stack test. Each case runs in a worker of its own, as a check does.
+  const CASES = [
+    { name: "panic", what: "An ordinary panic", holds: (it) => it.code === 0 && /panic caught: true/.test(it.stdout), good: "caught, as the checker needs" },
+    { name: "engine", what: "Out of the browser's call stack", holds: (it) => it.kind === "call-stack", good: "the run ended on the browser's own error" },
+    { name: "linear", what: "Out of the module's own stack", holds: (it) => it.kind === "trap", good: "the run ended on a trap" },
+  ];
+  $("probe").addEventListener("click", async () => {
+    $("probe").disabled = true;
+    $("probed").textContent = "Running…";
+    const lines = [];
+    try {
+      const response = await fetch("stack-probe.wasm");
+      if (!response.ok) throw new Error(`The test module (stack-probe.wasm) did not load: HTTP ${response.status}`);
+      const probe = await WebAssembly.compileStreaming(response);
+      for (const it of CASES) {
+        const got = await checker.runModule(probe, {}, [it.name]).done;
+        // A run that went on past the overflow prints "WENT ON", which a stopped run hands over too.
+        const went = /WENT ON/.test(`${got.stdout ?? ""}${got.output ?? ""}`);
+        const outcome = went ? "FAILED: the code after the overflow ran" : it.holds(got) ? it.good : `FAILED: ${got.failed ?? `status ${got.code}`}`;
+        lines.push(`${it.what}: ${outcome}`);
+      }
+      window.probed = lines;
+    } catch (thrown) {
+      lines.push(thrown.message);
+    }
+    $("probed").textContent = lines.join("\n");
+    $("probe").disabled = false;
+  });
+
+  // The checker comes first: the stack test needs nothing else.
+  try {
+    checker = await loadChecker((share) => ($("detail").textContent = `Loading the checker… ${Math.round(share * 100)} %`));
+    $("probe").disabled = false;
+    reference = await loaded("reference.json", "The native answers");
+  } catch (thrown) {
+    $("detail").textContent = thrown.message;
+    throw thrown;
+  }
+  const count = (among) => reference.cases.filter((it) => it.among === among).length;
+  $("detail").textContent = `${number(count("alone"))} core fixtures and ${count("library")} library modules are ready.`;
+  $("start").disabled = false;
+  if (query.has("surface")) $("surface").checked = true;
+
+  // What the run found, also kept on `window.report` for a script that drives this page.
+  const report = { browser: navigator.userAgent, cases: 0, done: 0, same: 0, differ: [], stopped: [], seconds: 0, finished: false };
+  window.report = report;
+
+  const draw = () => {
+    $("bar").style.width = `${(100 * report.done) / report.cases}%`;
+    $("count").textContent = `${number(report.same)} of ${number(report.done)} identical`;
+    // Green when every answer is the native one, red when one differs. A file that could not run got no answer.
+    $("count").dataset.state = report.differ.length ? "differs" : report.stopped.length ? "stopped" : "same";
+    const differing = report.differ.length ? `${report.differ.length} got a different answer.` : "No file got a different answer.";
+    const stopped = report.stopped.length ? ` ${report.stopped.length} could not run in this browser and got none.` : "";
+    $("detail").textContent = report.finished
+      ? `Done in ${report.seconds} s. ${report.same === report.cases ? "Every file got the same answer in this tab as natively." : differing + stopped}`
+      : `${number(report.done)} of ${number(report.cases)} checked, ${lanes} at a time.`;
+    $("differences").textContent = [...report.differ, ...report.stopped]
+      .slice(0, 40)
+      .map((it) => (it.why ? `${it.file}\n  could not run: ${it.why}` : `${it.file}\n  native (status ${it.native}): ${it.nativeSays}\n  this tab (status ${it.tab}): ${it.tabSays}`))
+      .join("\n\n");
+  };
+
+  $("start").addEventListener("click", async () => {
+    $("start").disabled = true;
+    $("surface").disabled = true;
+    let cases = reference.cases;
+    // What each kind of case is checked among.
+    const among = { alone: (it) => ({ [it.file]: reference.sources[it.file] }), library: () => checker.sources };
+    if ($("surface").checked) {
+      $("detail").textContent = "Loading the surface fixtures…";
+      try {
+        const surface = await loaded("reference-surface.json", "The native answers for the surface fixtures");
+        const files = { ...checker.sources, ...surface.sources };
+        among.surface = () => files;
+        cases = [...cases, ...surface.cases];
+      } catch (thrown) {
+        $("detail").textContent = thrown.message;
+        throw thrown;
+      }
+    }
+    cases = cases.filter((it) => !query.get("only") || it.file.includes(query.get("only")));
+    report.cases = cases.length;
+
+    const began = performance.now();
+    let next = 0;
+    const lane = async () => {
+      while (next < cases.length) {
+        const it = cases[next++];
+        const got = await checker.run(among[it.among](it), ["check", "--no-cache", "-j", "1", it.file]).done;
+        report.done++;
+        if (got.failed) report.stopped.push({ file: it.file, why: got.failed });
+        else if (got.code === it.code && got.stdout === it.stdout && got.stderr === it.stderr) report.same++;
+        else report.differ.push({ file: it.file, native: it.code, tab: got.code, nativeSays: (it.stdout + it.stderr).trim().slice(-300), tabSays: (got.stdout + got.stderr).trim().slice(-300) });
+        report.seconds = Math.round((performance.now() - began) / 1000);
+        if (report.done % 16 === 0) draw();
+      }
+    };
+    await Promise.all(Array.from({ length: lanes }, lane));
+    report.finished = true;
+    draw();
+  });
+  if (query.has("run")) $("start").click();
+</script>
+</body>
+</html>

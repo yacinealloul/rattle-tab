@@ -1,0 +1,35 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f6f5f2, #0e0f11);
+  --panel: light-dark(#ffffff, #15161a);
+  --ink: light-dark(#17181b, #edece8);
+  --soft: light-dark(#5f6167, #9a9ca2);
+  --faint: light-dark(#8e9096, #686a71);
+  --line: light-dark(#e2e0db, #272a2f);
+  --accepted: light-dark(#157a43, #4fd18b);
+  --rejected: light-dark(#c03434, #ff7a7a);
+  --unsure: light-dark(#8a5700, #e6b455);
+  --mono: ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", "Noto Sans Mono", "STIX Two Math", monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--page); color: var(--ink);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+a { color: inherit; text-underline-offset: 3px; }
+.mark { display: inline-block; font: 600 14px var(--mono); text-decoration: none; margin-bottom: 6px; }
+.mark span { color: var(--soft); font-weight: 400; }
+h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -0.012em; }
+header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; padding: 2.2dvh 28px 1.6dvh; }
+header p { margin: 4px 0 0; color: var(--soft); max-width: 92ch; text-wrap: pretty; }
+nav { display: flex; gap: 18px; white-space: nowrap; font-size: 14px; }
+footer { padding: 1.6dvh 28px 2dvh; color: var(--soft); font-size: 13px; max-width: 130ch; text-wrap: pretty; }
+button { font: inherit; cursor: pointer; }
+.primary { font-weight: 600; padding: 6px 16px; border-radius: 8px; border: 0; background: var(--ink); color: var(--panel); transition: opacity 120ms, transform 120ms; }
+.primary:active { transform: scale(0.97); }
+.primary:disabled { opacity: 0.45; cursor: default; }
+.quiet { padding: 5px 12px; border-radius: 8px; border: 1px solid var(--line); background: none; color: var(--ink); white-space: nowrap; transition: transform 120ms, background 120ms; }
+.quiet:hover { background: var(--page); }
+.quiet:active { transform: scale(0.97); }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
